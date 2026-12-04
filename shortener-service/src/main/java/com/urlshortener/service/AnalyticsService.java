@@ -2,7 +2,6 @@ package com.urlshortener.service;
 
 import com.urlshortener.dto.AnalyticsResponse;
 import com.urlshortener.repository.ClickAnalyticsRepository;
-import com.urlshortener.repository.UrlMappingRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,7 +19,6 @@ import java.util.Map;
 public class AnalyticsService {
 
     private final ClickAnalyticsRepository clickAnalyticsRepository;
-    private final UrlMappingRepository urlMappingRepository;
 
     /**
      * Get full analytics for a short code.

@@ -4,7 +4,6 @@ import com.urlshortener.dto.ShortenRequest;
 import com.urlshortener.dto.ShortenResponse;
 import com.urlshortener.model.UrlMapping;
 import com.urlshortener.repository.UrlMappingRepository;
-import com.urlshortener.util.Base62Encoder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -181,9 +180,11 @@ public class UrlService {
     // ─── Private Helpers ──────────────────────────────────
 
     /**
-     * Generate a unique random Base62 short code.
-     * Uses SecureRandom for unpredictable codes with collision checking.
-     * With 7-char Base62, there are 62^7 ≈ 3.5 trillion possibilities.
+     * Generate a unique random short code drawn from the [0-9a-zA-Z] alphabet
+     * (62 symbols). This is NOT a Base62 encoding of a sequential id — codes
+     * are random, so there is no reversible integer behind them. SecureRandom
+     * keeps them unguessable; a DB existence check handles the rare collision.
+     * 62^7 ≈ 3.5 trillion possibilities.
      */
     private String generateUniqueShortCode() {
         java.security.SecureRandom random = new java.security.SecureRandom();

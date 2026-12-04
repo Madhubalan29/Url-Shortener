@@ -31,9 +31,9 @@ A production-grade URL shortener demonstrating high-throughput system design, mu
 
 | Feature | Description |
 |:---|:---|
-| **Base62 Short Codes** | 7-char codes supporting 3.5 trillion unique URLs |
+| **Random 7-char codes** | 7-char codes over `[0-9a-zA-Z]` (62 symbols → 3.5 trillion combinations). Codes are random, not a Base62 encoding of a DB id. |
 | **Multi-Layer Caching** | Redis write-through + read-through with TTL |
-| **Rate Limiting** | Token bucket via Redis Lua scripts (atomic) |
+| **Rate Limiting** | Redis Lua atomic check-and-decrement. Fixed-window counter today; Fix 3 replaces it with a true token bucket. |
 | **Async Analytics** | Kafka-powered click tracking (decoupled from redirect path) |
 | **API Key Auth** | Per-key rate limits, ownership enforcement |
 | **Auto-Expiration** | Scheduled cleanup of expired URLs |
@@ -76,6 +76,7 @@ docker compose up --build
 # - API:         http://localhost:8080
 # - Swagger UI:  http://localhost:8080/api/swagger-ui
 # - Nginx proxy: http://localhost (port 80)
+# - Health:      http://localhost/health (Nginx) and http://localhost:8080/actuator/health (shortener)
 ```
 
 ### Local Development
@@ -151,7 +152,6 @@ url-shortener/
 │   ├── model/                  # JPA entities
 │   ├── repository/             # Data access
 │   ├── config/                 # Redis, Kafka, Security configs
-│   ├── util/                   # Base62 encoder
 │   └── exception/              # Global error handling
 ├── analytics-consumer/         # Kafka click event processor
 ├── frontend/                   # React + Vite dashboard
@@ -160,14 +160,14 @@ url-shortener/
 
 ## 🎯 System Design Decisions
 
-### Why Base62 over UUID?
-UUIDs are 36 chars. Base62 encoding of a sequential DB ID produces 7-char codes that are URL-friendly and support 3.5 trillion unique values.
+### Why 7 random chars over UUID?
+UUIDs are 36 chars. A 7-char code over `[0-9a-zA-Z]` yields 62⁷ ≈ 3.5 trillion possibilities — unguessable at that scale while staying short. The code is drawn from `SecureRandom`, not a reversible Base62 encoding of a DB id.
 
 ### Why Kafka for analytics?
-The redirect path is the **hot path** — it must be fast. By publishing click events to Kafka asynchronously, we keep redirect latency <10ms while analytics processing happens out-of-band.
+The redirect path is the **hot path** — it must be fast. Publishing click events to Kafka asynchronously keeps the redirect off the analytics write path. Measured latency numbers will land in the README once the load test in `loadtest/` has run (Fix 6).
 
 ### Why Redis for rate limiting?
-Redis Lua scripts provide **atomic** check-and-decrement operations, preventing race conditions in distributed environments. The token bucket algorithm provides smooth rate limiting.
+Redis Lua scripts give **atomic** check-and-decrement in a distributed deployment. The current implementation is a fixed-window counter, not a true token bucket despite the historical name; Fix 3 replaces it with a proper token bucket.
 
 ### Caching Strategy
 - **Write-through**: URL mappings are cached in Redis on creation

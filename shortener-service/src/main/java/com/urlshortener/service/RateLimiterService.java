@@ -8,7 +8,6 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Token bucket rate limiter using Redis.
@@ -39,6 +38,11 @@ public class RateLimiterService {
      * 1. If key doesn't exist, create it with max requests and set TTL
      * 2. If remaining > 0, decrement and allow
      * 3. Otherwise, reject
+     *
+     * NOTE: this is a FIXED-WINDOW counter (not a real token bucket).
+     * Fix 3 replaces it with a true token bucket. Kept as a one-time
+     * static final so DefaultRedisScript's cached SHA is reused and
+     * `isAllowed` doesn't re-hash the script on every call.
      */
     private static final String RATE_LIMIT_SCRIPT =
         "local key = KEYS[1] " +
@@ -55,6 +59,9 @@ public class RateLimiterService {
         "end " +
         "return 0";
 
+    private static final DefaultRedisScript<Long> RATE_LIMIT_REDIS_SCRIPT =
+        new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
+
     /**
      * Check if a request is allowed under the rate limit.
      *
@@ -66,9 +73,8 @@ public class RateLimiterService {
         String key = RATE_LIMIT_PREFIX + apiKey;
 
         try {
-            DefaultRedisScript<Long> script = new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
             Long result = redisTemplate.execute(
-                script,
+                RATE_LIMIT_REDIS_SCRIPT,
                 Collections.singletonList(key),
                 String.valueOf(maxRequests),
                 String.valueOf(windowSeconds)
