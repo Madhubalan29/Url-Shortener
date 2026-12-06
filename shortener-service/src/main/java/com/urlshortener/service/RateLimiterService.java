@@ -55,58 +55,43 @@ public class RateLimiterService {
         "end " +
         "return 0";
 
-    /**
-     * Check if a request is allowed under the rate limit.
-     *
-     * @param apiKey      the API key identifier
-     * @param maxRequests the maximum number of requests in the window (from ApiKey entity)
-     * @return true if the request is allowed, false if rate limited
-     */
-    public boolean isAllowed(String apiKey, int maxRequests) {
-        String key = RATE_LIMIT_PREFIX + apiKey;
+    private static final DefaultRedisScript<Long> RATE_LIMIT_REDIS_SCRIPT =
+        new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
 
+    /**
+     * Check if a caller is allowed under a rate limit.
+     *
+     * @param bucketKey   an opaque identifier for the bucket (api-key id,
+     *                    "ip:createkey:1.2.3.4", etc.). Must NOT be the raw
+     *                    API key — raw keys are secret and must not land
+     *                    in Redis key names.
+     * @param maxRequests the max requests in the window
+     * @param windowSecs  the window length in seconds
+     */
+    public boolean isAllowed(String bucketKey, int maxRequests, int windowSecs) {
+        String key = RATE_LIMIT_PREFIX + bucketKey;
         try {
-            DefaultRedisScript<Long> script = new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
             Long result = redisTemplate.execute(
-                script,
+                RATE_LIMIT_REDIS_SCRIPT,
                 Collections.singletonList(key),
                 String.valueOf(maxRequests),
-                String.valueOf(windowSeconds)
+                String.valueOf(windowSecs)
             );
             boolean allowed = result != null && result == 1L;
             if (!allowed) {
-                log.info("Rate limit exceeded for API key: {}", maskApiKey(apiKey));
+                log.info("Rate limit exceeded for bucket: {}", bucketKey);
             }
             return allowed;
         } catch (Exception e) {
-            log.warn("Rate limiter error for {}: {} — allowing request (fail-open)", maskApiKey(apiKey), e.getMessage());
-            // Fail-open: if Redis is down, allow the request
+            log.warn("Rate limiter error for {}: {} — allowing request (fail-open)", bucketKey, e.getMessage());
+            // Fail-open: if Redis is down, allow the request. Fix 3 will
+            // replace this with explicit metrics and consider fail-closed.
             return true;
         }
     }
 
-    /**
-     * Check if a request is allowed using the default rate limit.
-     */
-    public boolean isAllowed(String apiKey) {
-        return isAllowed(apiKey, defaultMaxRequests);
-    }
-
-    /**
-     * Get remaining requests for an API key.
-     */
-    public long getRemainingRequests(String apiKey) {
-        String key = RATE_LIMIT_PREFIX + apiKey;
-        try {
-            String remaining = redisTemplate.opsForValue().get(key);
-            return remaining != null ? Long.parseLong(remaining) : defaultMaxRequests;
-        } catch (Exception e) {
-            return defaultMaxRequests;
-        }
-    }
-
-    private String maskApiKey(String apiKey) {
-        if (apiKey.length() <= 8) return "***";
-        return apiKey.substring(0, 4) + "..." + apiKey.substring(apiKey.length() - 4);
+    /** Per-api-key limit using the configured default window. */
+    public boolean isAllowed(String bucketKey, int maxRequests) {
+        return isAllowed(bucketKey, maxRequests, windowSeconds);
     }
 }

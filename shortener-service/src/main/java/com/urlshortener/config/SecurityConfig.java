@@ -2,6 +2,7 @@ package com.urlshortener.config;
 
 import com.urlshortener.model.ApiKey;
 import com.urlshortener.repository.ApiKeyRepository;
+import com.urlshortener.util.ApiKeyHasher;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -73,7 +74,10 @@ public class SecurityConfig {
                 return;
             }
 
-            Optional<ApiKey> apiKeyOpt = apiKeyRepository.findByApiKeyAndIsActiveTrue(apiKeyHeader);
+            // Hash the incoming key and look up by hash — the plain key is
+            // never persisted or logged. Matches V3's `encode(sha256(..),'hex')`.
+            String keyHash = ApiKeyHasher.sha256Hex(apiKeyHeader);
+            Optional<ApiKey> apiKeyOpt = apiKeyRepository.findByKeyHashAndIsActiveTrue(keyHash);
             if (apiKeyOpt.isEmpty()) {
                 response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 response.setContentType("application/json");

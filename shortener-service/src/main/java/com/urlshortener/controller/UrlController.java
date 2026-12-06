@@ -32,18 +32,20 @@ public class UrlController {
 
     /**
      * Create a new short URL.
-     * Requires X-API-Key header.
      */
     @PostMapping("/api/v1/shorten")
-    @Operation(summary = "Shorten a URL", description = "Create a new shortened URL with optional custom alias and TTL")
+    @Operation(summary = "Shorten a URL")
     public ResponseEntity<?> shortenUrl(
             @Valid @RequestBody ShortenRequest request,
             HttpServletRequest httpRequest) {
 
         ApiKey apiKey = (ApiKey) httpRequest.getAttribute("resolvedApiKey");
 
-        // Rate limiting
-        if (!rateLimiterService.isAllowed(apiKey.getApiKey(), apiKey.getRateLimit())) {
+        // Rate-limit by API-KEY ID, not the raw key. The raw key is a secret
+        // we no longer have in memory on the hot path (V3 stores only the
+        // hash), and even when we did, putting it in a Redis key name was a
+        // secret-in-plaintext leak in RAM dumps and `redis-cli --scan` output.
+        if (!rateLimiterService.isAllowed(apiKey.getId().toString(), apiKey.getRateLimit())) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                     .header("Retry-After", "60")
                     .body("{\"status\":429,\"error\":\"Too Many Requests\",\"message\":\"Rate limit exceeded. Try again later.\"}");
@@ -54,17 +56,15 @@ public class UrlController {
     }
 
     /**
-     * Redirect to the original URL.
-     * This is the HOT PATH — public, no auth required.
+     * Redirect to the original URL. HOT PATH, public, no auth.
      */
     @GetMapping("/{shortCode}")
-    @Operation(summary = "Redirect", description = "Redirect to the original URL for the given short code")
+    @Operation(summary = "Redirect")
     public void redirect(
             @PathVariable String shortCode,
             HttpServletRequest request,
             HttpServletResponse response) throws IOException {
 
-        // Skip API and internal paths
         if (shortCode.startsWith("api") || shortCode.startsWith("swagger") ||
             shortCode.startsWith("v3") || shortCode.equals("favicon.ico")) {
             response.setStatus(HttpServletResponse.SC_NOT_FOUND);
@@ -74,13 +74,11 @@ public class UrlController {
         Optional<String> longUrlOpt = urlService.resolveUrl(shortCode);
 
         if (longUrlOpt.isPresent()) {
-            // Record click event async (doesn't block the redirect)
             String ipAddress = getClientIp(request);
             String userAgent = request.getHeader("User-Agent");
             String referrer = request.getHeader("Referer");
             urlService.recordClick(shortCode, ipAddress, userAgent, referrer);
 
-            // 302 redirect
             response.sendRedirect(longUrlOpt.get());
             log.debug("Redirected {} → {}", shortCode, longUrlOpt.get());
         } else {
@@ -93,22 +91,30 @@ public class UrlController {
     }
 
     /**
-     * Get URL details.
+     * Get URL details — ownership-scoped.
+     *
+     * We return 404 (not 403) when the caller doesn't own the short code so
+     * a probe with a valid key can't enumerate which codes exist on the
+     * system. For the caller's own URLs the response is unchanged.
      */
     @GetMapping("/api/v1/urls/{shortCode}")
-    @Operation(summary = "Get URL details", description = "Get details and stats for a shortened URL")
-    public ResponseEntity<?> getUrlDetails(@PathVariable String shortCode) {
-        Optional<ShortenResponse> response = urlService.getUrlDetails(shortCode);
-        return response
+    @Operation(summary = "Get URL details")
+    public ResponseEntity<?> getUrlDetails(
+            @PathVariable String shortCode,
+            HttpServletRequest request) {
+
+        ApiKey apiKey = (ApiKey) request.getAttribute("resolvedApiKey");
+        return urlService.getUrlDetailsForOwner(shortCode, apiKey.getId())
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }
 
     /**
-     * List all URLs for the authenticated API key.
+     * List the caller's URLs (paginated). listUrls() already scopes by
+     * apiKeyId at the repository level, so no cross-tenant leak possible.
      */
     @GetMapping("/api/v1/urls")
-    @Operation(summary = "List URLs", description = "List all shortened URLs for the authenticated API key")
+    @Operation(summary = "List URLs")
     public ResponseEntity<Page<ShortenResponse>> listUrls(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
@@ -120,10 +126,13 @@ public class UrlController {
     }
 
     /**
-     * Deactivate a URL.
+     * Deactivate a URL. UrlService.deactivateUrl already enforces ownership
+     * (throws SecurityException on mismatch — mapped to 403 by the global
+     * handler). Keeping the 404-vs-403 asymmetry: deactivate is a mutation
+     * so 403 is appropriate; details-read is enumeration risk so 404.
      */
     @DeleteMapping("/api/v1/urls/{shortCode}")
-    @Operation(summary = "Delete URL", description = "Deactivate a shortened URL")
+    @Operation(summary = "Delete URL")
     public ResponseEntity<?> deleteUrl(
             @PathVariable String shortCode,
             HttpServletRequest request) {
@@ -139,6 +148,10 @@ public class UrlController {
     // ─── Helpers ──────────────────────────────────────────
 
     private String getClientIp(HttpServletRequest request) {
+        // Click analytics: X-Forwarded-For is best-effort (falls back to
+        // remoteAddr) — that header *is* honoured here because click IPs
+        // are informational, not security-critical. Contrast with
+        // AuthController which only trusts X-Real-IP for rate limiting.
         String forwarded = request.getHeader("X-Forwarded-For");
         if (forwarded != null && !forwarded.isBlank()) {
             return forwarded.split(",")[0].trim();

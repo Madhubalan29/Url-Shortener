@@ -18,8 +18,13 @@ public class ApiKey {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    @Column(name = "api_key", nullable = false, unique = true, length = 64)
-    private String apiKey;
+    /**
+     * SHA-256 of the raw key, hex-encoded (64 chars). The raw key is only
+     * ever available at creation time; everywhere else — on every request,
+     * in logs, in DB dumps — this is what we handle.
+     */
+    @Column(name = "key_hash", nullable = false, unique = true, length = 64)
+    private String keyHash;
 
     @Column(name = "name", nullable = false, length = 100)
     private String name;
