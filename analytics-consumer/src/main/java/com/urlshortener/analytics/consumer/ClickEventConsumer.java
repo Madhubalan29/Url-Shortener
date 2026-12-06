@@ -36,32 +36,29 @@ public class ClickEventConsumer {
     )
     @Transactional
     public void consumeClickEvent(ClickEvent event) {
-        try {
-            // Parse device type from User-Agent
-            String deviceType = parseDeviceType(event.getUserAgent());
+        // The old swallow-all try/catch is intentionally gone. With it,
+        // a half-finished @Transactional run could still commit the first
+        // write and lose the second (nothing propagated to the tx manager).
+        // Now exceptions bubble up to the container, which hands them to
+        // DefaultErrorHandler (see KafkaConsumerConfig): exponential
+        // back-off → DLT on the fourth failure. A malformed message is
+        // caught earlier by ErrorHandlingDeserializer and goes straight
+        // to the DLT without even reaching this method.
+        String deviceType = parseDeviceType(event.getUserAgent());
 
-            // Build analytics record
-            ClickAnalytics analytics = ClickAnalytics.builder()
-                    .shortCode(event.getShortCode())
-                    .clickedAt(event.getClickedAt())
-                    .ipAddress(event.getIpAddress())
-                    .userAgent(event.getUserAgent())
-                    .referrer(event.getReferrer())
-                    .deviceType(deviceType)
-                    .build();
+        ClickAnalytics analytics = ClickAnalytics.builder()
+                .shortCode(event.getShortCode())
+                .clickedAt(event.getClickedAt())
+                .ipAddress(event.getIpAddress())
+                .userAgent(event.getUserAgent())
+                .referrer(event.getReferrer())
+                .deviceType(deviceType)
+                .build();
 
-            // Persist
-            clickAnalyticsRepository.save(analytics);
+        clickAnalyticsRepository.save(analytics);
+        clickAnalyticsRepository.incrementClickCount(event.getShortCode(), 1);
 
-            // Increment denormalized click count
-            clickAnalyticsRepository.incrementClickCount(event.getShortCode(), 1);
-
-            log.debug("Processed click event for: {} (device: {})", event.getShortCode(), deviceType);
-        } catch (Exception e) {
-            log.error("Failed to process click event for {}: {}", event.getShortCode(), e.getMessage(), e);
-            // Don't rethrow — let Kafka commit the offset to avoid infinite retry loops.
-            // In production, you'd send to a dead-letter topic.
-        }
+        log.debug("Processed click event for: {} (device: {})", event.getShortCode(), deviceType);
     }
 
     /**
