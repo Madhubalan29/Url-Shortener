@@ -3,6 +3,7 @@ package com.urlshortener.analytics.model;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "click_analytics")
@@ -16,6 +17,10 @@ public class ClickAnalytics {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    /** Idempotency key supplied by the producer. UNIQUE in V4. */
+    @Column(name = "event_id", nullable = false, unique = true)
+    private UUID eventId;
 
     @Column(name = "short_code", nullable = false, length = 10)
     private String shortCode;

@@ -9,6 +9,7 @@ import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -34,6 +35,10 @@ public class AnalyticsProducer {
      */
     public void publishClickEvent(String shortCode, String ipAddress, String userAgent, String referrer) {
         ClickEvent event = ClickEvent.builder()
+                // eventId stamped here, at observation time. If Kafka
+                // redelivers after a crash the id is unchanged, so the
+                // consumer's ON CONFLICT (event_id) dedup collapses it.
+                .eventId(UUID.randomUUID())
                 .shortCode(shortCode)
                 .clickedAt(Instant.now())
                 .ipAddress(ipAddress)

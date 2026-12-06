@@ -49,6 +49,9 @@ public class KafkaConsumerConfig {
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory());
         factory.setConcurrency(3); // Match Kafka partition count
+        // Fix 5: batch mode — ClickEventConsumer.consumeBatch takes List<ClickEvent>.
+        // max-poll-records (100, set on the consumer) is the ceiling per batch.
+        factory.setBatchListener(true);
         return factory;
     }
 }
