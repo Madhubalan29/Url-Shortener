@@ -74,6 +74,10 @@ public class KafkaConsumerConfig {
         ConcurrentKafkaListenerContainerFactory<String, ClickEvent> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory());
+        factory.setConcurrency(3); // Match Kafka partition count
+        // Fix 5: batch mode — ClickEventConsumer.consumeBatch takes List<ClickEvent>.
+        // max-poll-records (100, set on the consumer) is the ceiling per batch.
+        factory.setBatchListener(true);
         factory.setConcurrency(3);
 
         // Exponential back-off: 1s, 2s, 4s then DLT. Keeps transient DB
