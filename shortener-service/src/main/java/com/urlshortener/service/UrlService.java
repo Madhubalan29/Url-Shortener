@@ -196,6 +196,14 @@ public class UrlService {
 
     // ─── Private helpers ──────────────────────────────────
 
+    /**
+     * Generate a unique random short code drawn from the [0-9a-zA-Z] alphabet
+     * (62 symbols). This is NOT a Base62 encoding of a sequential id — codes
+     * are random, so there is no reversible integer behind them. SecureRandom
+     * keeps them unguessable; a DB existence check handles the rare collision.
+     * 62^7 ≈ 3.5 trillion possibilities.
+     */
+    private String generateUniqueShortCode() {
     private void validateAlias(String alias) {
         if (!ALIAS_PATTERN.matcher(alias).matches()) {
             throw new IllegalArgumentException(

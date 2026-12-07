@@ -61,6 +61,15 @@ public class RateLimiterService {
      *   ARGV[2] = refillPerSec       (float tokens / second)
      *   ARGV[3] = idleTtlSeconds     (integer)
      *
+     * Logic:
+     * 1. If key doesn't exist, create it with max requests and set TTL
+     * 2. If remaining > 0, decrement and allow
+     * 3. Otherwise, reject
+     *
+     * NOTE: this is a FIXED-WINDOW counter (not a real token bucket).
+     * Fix 3 replaces it with a true token bucket. Kept as a one-time
+     * static final so DefaultRedisScript's cached SHA is reused and
+     * `isAllowed` doesn't re-hash the script on every call.
      * Returns: {allowed(0|1), retryAfterSeconds, floor(remaining)}
      */
     static final String TOKEN_BUCKET_SCRIPT =
@@ -90,6 +99,37 @@ public class RateLimiterService {
         "redis.call('EXPIRE', key, ttl) " +
         "return { allowed, retry, math.floor(tokens) }";
 
+    private static final DefaultRedisScript<Long> RATE_LIMIT_REDIS_SCRIPT =
+        new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
+
+    /**
+     * Check if a request is allowed under the rate limit.
+     *
+     * @param apiKey      the API key identifier
+     * @param maxRequests the maximum number of requests in the window (from ApiKey entity)
+     * @return true if the request is allowed, false if rate limited
+     */
+    public boolean isAllowed(String apiKey, int maxRequests) {
+        String key = RATE_LIMIT_PREFIX + apiKey;
+
+        try {
+            Long result = redisTemplate.execute(
+                RATE_LIMIT_REDIS_SCRIPT,
+                Collections.singletonList(key),
+                String.valueOf(maxRequests),
+                String.valueOf(windowSeconds)
+            );
+            boolean allowed = result != null && result == 1L;
+            if (!allowed) {
+                log.info("Rate limit exceeded for API key: {}", maskApiKey(apiKey));
+            }
+            return allowed;
+        } catch (Exception e) {
+            log.warn("Rate limiter error for {}: {} — allowing request (fail-open)", maskApiKey(apiKey), e.getMessage());
+            // Fail-open: if Redis is down, allow the request
+            return true;
+        }
+    }
     static final DefaultRedisScript<List> SCRIPT =
         new DefaultRedisScript<>(TOKEN_BUCKET_SCRIPT, List.class);
 

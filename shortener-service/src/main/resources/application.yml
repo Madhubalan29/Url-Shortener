@@ -6,10 +6,13 @@ spring:
     name: shortener-service
 
   # ─── PostgreSQL ──────────────────────────────────────
+  # Password is intentionally required (no default) so a prod boot without
+  # SPRING_DATASOURCE_PASSWORD fails loudly rather than silently using the
+  # dev credentials that used to live in this file.
   datasource:
-    url: jdbc:postgresql://localhost:5432/url_shortener
-    username: shortener
-    password: shortener_secret_123
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/url_shortener}
+    username: ${SPRING_DATASOURCE_USERNAME:shortener}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 20
@@ -77,11 +80,26 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
 
 # ─── Actuator ─────────────────────────────────────────
+# Health indicators were all disabled, which meant /actuator/health always
+# returned UP regardless of what was broken. Turn the three that actually
+# back this service back on. A previous commit disabled them to stop Render
+# timing out during deploy; if that returns, keep the checks on and extend
+# Render's initial-delay instead.
 management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
   health:
     db:
-      enabled: false
-    kafka:
-      enabled: false
+      enabled: true
     redis:
-      enabled: false
+      enabled: true
+    # `management.health.kafka.enabled` is NOT in the actuator schema;
+    # Spring Boot auto-registers a KafkaHealthIndicator whenever spring-kafka
+    # is on the classpath, so no explicit toggle is needed.

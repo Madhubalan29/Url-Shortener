@@ -56,12 +56,12 @@ export default function AnalyticsChart({ shortCode, apiKey, onBack }) {
       }))
     : [];
 
-  const clicksByCountry = data.clicksByCountry
-    ? Object.entries(data.clicksByCountry).slice(0, 6).map(([country, count]) => ({
-        country: country || 'Unknown',
-        clicks: count,
-      }))
-    : [];
+  // Country analytics is hidden until we add a real GeoIP lookup (nothing
+  // populates `country` today, so this chart previously showed "unknown" only).
+  const clicksByCountry = Object.entries(data.clicksByCountry || {})
+    .filter(([country]) => country && country.toLowerCase() !== 'unknown')
+    .slice(0, 6)
+    .map(([country, count]) => ({ country, clicks: count }));
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (!active || !payload?.length) return null;
@@ -144,10 +144,14 @@ export default function AnalyticsChart({ shortCode, apiKey, onBack }) {
           )}
         </div>
 
-        {/* Country breakdown */}
-        <div className="chart-card" style={{ gridColumn: 'span 2' }}>
-          <div className="chart-title">🌍 Top Countries</div>
-          {clicksByCountry.length > 0 ? (
+        {/* Country breakdown — hidden entirely while no GeoIP lookup exists.
+            Previously we showed "unknown" rows and an empty state that led
+            people to think the pipeline was broken; really nothing sets
+            `country` on a click. Add GeoIP (e.g. MaxMind GeoLite2) first,
+            then re-enable this card. */}
+        {clicksByCountry.length > 0 && (
+          <div className="chart-card" style={{ gridColumn: 'span 2' }}>
+            <div className="chart-title">🌍 Top Countries</div>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={clicksByCountry} layout="vertical">
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
@@ -157,12 +161,8 @@ export default function AnalyticsChart({ shortCode, apiKey, onBack }) {
                 <Bar dataKey="clicks" fill="#00cec9" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
-          ) : (
-            <div className="empty-state">
-              <div className="empty-state-text">No country data yet</div>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

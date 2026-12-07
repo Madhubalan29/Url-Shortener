@@ -6,10 +6,11 @@ spring:
     name: analytics-consumer
 
   # ─── PostgreSQL ──────────────────────────────────────
+  # Password must be supplied via SPRING_DATASOURCE_PASSWORD (no default).
   datasource:
-    url: jdbc:postgresql://localhost:5432/url_shortener
-    username: shortener
-    password: shortener_secret_123
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/url_shortener}
+    username: ${SPRING_DATASOURCE_USERNAME:shortener}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
@@ -27,25 +28,26 @@ spring:
         order_inserts: true
 
   # ─── Kafka Consumer ─────────────────────────────────
+  # NOTE: the Kafka client configuration lives in KafkaConsumerConfig.java
+  # (DefaultKafkaConsumerFactory with explicit props). Spring Boot's own
+  # `spring.kafka.consumer.*` settings are IGNORED when a ConsumerFactory
+  # bean is supplied, so we don't duplicate deserializer / trusted-packages /
+  # offset-reset here — the Java config is the single source of truth.
+  # Only the bootstrap address and the consumer group live in config so
+  # they can be overridden per environment.
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
       group-id: analytics-consumer-group
-      auto-offset-reset: earliest
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
-      properties:
-        spring.json.trusted.packages: "com.urlshortener.*"
-        spring.json.type.mapping: "clickEvent:com.urlshortener.analytics.model.ClickEvent"
-      max-poll-records: 100
 
 # ─── Application Config ──────────────────────────────
+# `app.batch.*` lived here historically but nothing reads it — the consumer
+# processes one event at a time through @KafkaListener. If we switch to a
+# batch listener (see ClickEventConsumer#consumeClickEventBatch), re-add
+# batch tuning here then.
 app:
   kafka:
     click-topic: url-clicks
-  batch:
-    size: 50
-    flush-interval-ms: 5000
 
 # ─── Logging ──────────────────────────────────────────
 logging:
@@ -56,11 +58,14 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
 
 # ─── Actuator ─────────────────────────────────────────
+# Turn the DB check ON (actuator was configured to always report UP previously).
+# The consumer does not use Redis; Kafka health lives in spring-boot-actuator
+# when kafka is on the classpath. There's no explicit `management.health.kafka`
+# toggle in the actuator schema, so we leave it to the default.
 management:
+  endpoint:
+    health:
+      show-details: when_authorized
   health:
     db:
-      enabled: false
-    kafka:
-      enabled: false
-    redis:
-      enabled: false
+      enabled: true
