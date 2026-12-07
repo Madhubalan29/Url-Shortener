@@ -40,6 +40,46 @@ public class ClickEventConsumer {
     @Transactional
     public void consumeBatch(List<ClickEvent> events) {
         Map<String, Long> incrementsByShortCode = new HashMap<>();
+    public void consumeClickEvent(ClickEvent event) {
+        // The old swallow-all try/catch is intentionally gone. With it,
+        // a half-finished @Transactional run could still commit the first
+        // write and lose the second (nothing propagated to the tx manager).
+        // Now exceptions bubble up to the container, which hands them to
+        // DefaultErrorHandler (see KafkaConsumerConfig): exponential
+        // back-off → DLT on the fourth failure. A malformed message is
+        // caught earlier by ErrorHandlingDeserializer and goes straight
+        // to the DLT without even reaching this method.
+        String deviceType = parseDeviceType(event.getUserAgent());
+
+        ClickAnalytics analytics = ClickAnalytics.builder()
+                .shortCode(event.getShortCode())
+                .clickedAt(event.getClickedAt())
+                .ipAddress(event.getIpAddress())
+                .userAgent(event.getUserAgent())
+                .referrer(event.getReferrer())
+                .deviceType(deviceType)
+                .build();
+
+        clickAnalyticsRepository.save(analytics);
+        clickAnalyticsRepository.incrementClickCount(event.getShortCode(), 1);
+
+        log.debug("Processed click event for: {} (device: {})", event.getShortCode(), deviceType);
+    }
+
+    /**
+     * Batch listener for higher throughput (alternative to single-event listener).
+     * Uncomment this and comment out the single listener above to use batch mode.
+     */
+    /*
+    @KafkaListener(
+        topics = "${app.kafka.click-topic}",
+        groupId = "${spring.kafka.consumer.group-id}",
+        batch = "true"
+    )
+    @Transactional
+    public void consumeClickEventBatch(List<ClickEvent> events) {
+        List<ClickAnalytics> batch = new ArrayList<>();
+        Map<String, Long> clickCounts = new HashMap<>();
 
         for (ClickEvent event : events) {
             if (event == null || event.getEventId() == null) {
