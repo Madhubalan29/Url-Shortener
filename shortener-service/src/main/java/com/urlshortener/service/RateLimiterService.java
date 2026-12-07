@@ -90,6 +90,44 @@ public class RateLimiterService {
         "redis.call('EXPIRE', key, ttl) " +
         "return { allowed, retry, math.floor(tokens) }";
 
+    private static final DefaultRedisScript<Long> RATE_LIMIT_REDIS_SCRIPT =
+        new DefaultRedisScript<>(RATE_LIMIT_SCRIPT, Long.class);
+
+    /**
+     * Check if a caller is allowed under a rate limit.
+     *
+     * @param bucketKey   an opaque identifier for the bucket (api-key id,
+     *                    "ip:createkey:1.2.3.4", etc.). Must NOT be the raw
+     *                    API key — raw keys are secret and must not land
+     *                    in Redis key names.
+     * @param maxRequests the max requests in the window
+     * @param windowSecs  the window length in seconds
+     */
+    public boolean isAllowed(String bucketKey, int maxRequests, int windowSecs) {
+        String key = RATE_LIMIT_PREFIX + bucketKey;
+        try {
+            Long result = redisTemplate.execute(
+                RATE_LIMIT_REDIS_SCRIPT,
+                Collections.singletonList(key),
+                String.valueOf(maxRequests),
+                String.valueOf(windowSecs)
+            );
+            boolean allowed = result != null && result == 1L;
+            if (!allowed) {
+                log.info("Rate limit exceeded for bucket: {}", bucketKey);
+            }
+            return allowed;
+        } catch (Exception e) {
+            log.warn("Rate limiter error for {}: {} — allowing request (fail-open)", bucketKey, e.getMessage());
+            // Fail-open: if Redis is down, allow the request. Fix 3 will
+            // replace this with explicit metrics and consider fail-closed.
+            return true;
+        }
+    }
+
+    /** Per-api-key limit using the configured default window. */
+    public boolean isAllowed(String bucketKey, int maxRequests) {
+        return isAllowed(bucketKey, maxRequests, windowSeconds);
     static final DefaultRedisScript<List> SCRIPT =
         new DefaultRedisScript<>(TOKEN_BUCKET_SCRIPT, List.class);
 

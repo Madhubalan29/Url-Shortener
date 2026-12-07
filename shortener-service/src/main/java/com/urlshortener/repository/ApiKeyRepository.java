@@ -10,7 +10,9 @@ import java.util.UUID;
 @Repository
 public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
 
-    Optional<ApiKey> findByApiKeyAndIsActiveTrue(String apiKey);
-
-    boolean existsByApiKey(String apiKey);
+    /**
+     * Lookup by hex-encoded SHA-256 hash of the raw API key.
+     * The raw key never reaches the database.
+     */
+    Optional<ApiKey> findByKeyHashAndIsActiveTrue(String keyHash);
 }

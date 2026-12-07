@@ -147,6 +147,30 @@ public class UrlService {
         analyticsProducer.publishClickEvent(shortCode, ipAddress, userAgent, referrer);
     }
 
+    /**
+     * Get URL details — ownership-scoped. Returns empty for codes the caller
+     * doesn't own OR codes that don't exist. The caller's controller returns
+     * 404 for both cases, which matters: if we returned 403 for "exists but
+     * not yours" an attacker could enumerate the system's short codes with
+     * a single valid key. Blocking that enumeration is worth the
+     * indistinguishable-from-missing UX.
+     */
+    public Optional<ShortenResponse> getUrlDetailsForOwner(String shortCode, UUID apiKeyId) {
+        return urlMappingRepository.findByShortCodeAndIsActiveTrue(shortCode)
+                .filter(m -> m.getApiKeyId() != null && m.getApiKeyId().equals(apiKeyId))
+                .map(this::toResponse);
+    }
+
+    /** Package-private: does this short code belong to this api key? */
+    public boolean isOwnedBy(String shortCode, UUID apiKeyId) {
+        return urlMappingRepository.findByShortCodeAndIsActiveTrue(shortCode)
+                .map(m -> m.getApiKeyId() != null && m.getApiKeyId().equals(apiKeyId))
+                .orElse(false);
+    }
+
+    /**
+     * List all URLs for an API key (paginated).
+     */
     public Page<ShortenResponse> listUrls(UUID apiKeyId, Pageable pageable) {
         return urlMappingRepository
                 .findByApiKeyIdAndIsActiveTrueOrderByCreatedAtDesc(apiKeyId, pageable)
