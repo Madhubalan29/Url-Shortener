@@ -8,11 +8,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -54,14 +56,8 @@ class UrlServiceTest {
                 .longUrl("https://example.com/very/long/path")
                 .build();
 
-        // Mock: save always returns the input entity with an ID assigned
-        when(urlMappingRepository.save(any(UrlMapping.class))).thenAnswer(inv -> {
-            UrlMapping m = inv.getArgument(0);
-            if (m.getId() == null) {
-                m.setId(12345L);
-            }
-            return m;
-        });
+        when(urlMappingRepository.insertIfAbsent(anyString(), anyString(), any(), any(), any()))
+                .thenReturn(1);
 
         ShortenResponse response = urlService.shortenUrl(request, apiKeyId);
 
@@ -73,39 +69,53 @@ class UrlServiceTest {
     }
 
     @Test
-    @DisplayName("Should shorten a URL with custom alias")
+    @DisplayName("Should shorten a URL with custom alias via ON CONFLICT path")
     void shortenUrl_customAlias() {
         ShortenRequest request = ShortenRequest.builder()
                 .longUrl("https://example.com")
-                .customAlias("my-link")
+                .customAlias("mylink123")
                 .build();
 
-        when(urlMappingRepository.existsByShortCode("my-link")).thenReturn(false);
-        when(urlMappingRepository.save(any(UrlMapping.class))).thenAnswer(inv -> {
-            UrlMapping m = inv.getArgument(0);
-            m.setId(1L);
-            return m;
-        });
+        when(urlMappingRepository.insertIfAbsent(eq("mylink123"), anyString(), any(), any(), any()))
+                .thenReturn(1);
 
         ShortenResponse response = urlService.shortenUrl(request, apiKeyId);
 
-        assertNotNull(response);
-        assertEquals("my-link", response.getShortCode());
-        assertEquals("http://localhost/my-link", response.getShortUrl());
+        assertEquals("mylink123", response.getShortCode());
+        assertEquals("http://localhost/mylink123", response.getShortUrl());
     }
 
     @Test
-    @DisplayName("Should throw when custom alias already exists")
+    @DisplayName("Alias collision: ON CONFLICT returns 0 rows → ConflictException (→ 409)")
     void shortenUrl_duplicateAlias() {
         ShortenRequest request = ShortenRequest.builder()
                 .longUrl("https://example.com")
-                .customAlias("taken")
+                .customAlias("takenxyz")
                 .build();
 
-        when(urlMappingRepository.existsByShortCode("taken")).thenReturn(true);
+        when(urlMappingRepository.insertIfAbsent(eq("takenxyz"), anyString(), any(), any(), any()))
+                .thenReturn(0);
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(com.urlshortener.exception.ConflictException.class,
                 () -> urlService.shortenUrl(request, apiKeyId));
+    }
+
+    @Test
+    @DisplayName("Reserved alias is rejected with 400 (not 409 — the request is wrong, not racing)")
+    void shortenUrl_reservedAliasRejected() {
+        for (String reserved : new String[]{"api", "swagger", "v3", "health"}) {
+            ShortenRequest r = ShortenRequest.builder().longUrl("https://example.com").customAlias(reserved).build();
+            assertThrows(IllegalArgumentException.class,
+                    () -> urlService.shortenUrl(r, apiKeyId),
+                    "reserved alias '" + reserved + "' must be rejected");
+        }
+    }
+
+    @Test
+    @DisplayName("Alias with bad characters is rejected with 400")
+    void shortenUrl_aliasBadChars() {
+        ShortenRequest r = ShortenRequest.builder().longUrl("https://example.com").customAlias("bad-alias").build();
+        assertThrows(IllegalArgumentException.class, () -> urlService.shortenUrl(r, apiKeyId));
     }
 
     @Test
@@ -121,13 +131,15 @@ class UrlServiceTest {
     }
 
     @Test
-    @DisplayName("Should resolve URL from DB on cache miss")
+    @DisplayName("Resolve from DB on cache miss caches with min(1h, time-to-expiry)")
     void resolveUrl_cacheMiss_dbHit() {
+        Instant expiresAt = Instant.now().plus(2, java.time.temporal.ChronoUnit.HOURS);
         when(cacheService.getCachedUrl("abc1234")).thenReturn(null);
         when(urlMappingRepository.findByShortCodeAndIsActiveTrue("abc1234"))
                 .thenReturn(Optional.of(UrlMapping.builder()
                         .shortCode("abc1234")
                         .longUrl("https://example.com")
+                        .expiresAt(expiresAt)
                         .isActive(true)
                         .build()));
 
@@ -135,8 +147,34 @@ class UrlServiceTest {
 
         assertTrue(result.isPresent());
         assertEquals("https://example.com", result.get());
-        // Should populate cache
-        verify(cacheService).cacheUrl("abc1234", "https://example.com");
+
+        // Cache TTL must now carry a Duration. For a 2-hour-away expiry the
+        // service should pick the 1-hour cap, not the full remaining window
+        // (so a later deactivate can't be masked for 2 hours).
+        ArgumentCaptor<Duration> ttl = ArgumentCaptor.forClass(Duration.class);
+        verify(cacheService).cacheUrl(eq("abc1234"), eq("https://example.com"), ttl.capture());
+        assertEquals(Duration.ofHours(1), ttl.getValue());
+    }
+
+    @Test
+    @DisplayName("Cache miss on an expiring-soon link uses the shorter remaining-ttl, not 1h")
+    void resolveUrl_cacheMiss_ttlCappedByExpiry() {
+        Instant expiresAt = Instant.now().plusSeconds(10);
+        when(cacheService.getCachedUrl("soon1234")).thenReturn(null);
+        when(urlMappingRepository.findByShortCodeAndIsActiveTrue("soon1234"))
+                .thenReturn(Optional.of(UrlMapping.builder()
+                        .shortCode("soon1234")
+                        .longUrl("https://example.com")
+                        .expiresAt(expiresAt)
+                        .isActive(true)
+                        .build()));
+
+        urlService.resolveUrl("soon1234");
+
+        ArgumentCaptor<Duration> ttl = ArgumentCaptor.forClass(Duration.class);
+        verify(cacheService).cacheUrl(eq("soon1234"), eq("https://example.com"), ttl.capture());
+        assertTrue(ttl.getValue().compareTo(Duration.ofMinutes(1)) < 0,
+                "expiring-soon links must not sit in cache for the full 1h cap");
     }
 
     @Test

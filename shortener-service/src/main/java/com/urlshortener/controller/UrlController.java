@@ -121,8 +121,13 @@ public class UrlController {
             @RequestParam(defaultValue = "20") int size,
             HttpServletRequest request) {
 
+        // Clamp pathological page sizes so a `?size=100000` can't scan the
+        // table into memory. 100 is generous enough for any human-facing
+        // use and matches common API conventions (GitHub, Stripe).
+        int cappedSize = Math.max(1, Math.min(size, 100));
+        int safePage = Math.max(0, page);
         ApiKey apiKey = (ApiKey) request.getAttribute("resolvedApiKey");
-        Page<ShortenResponse> urls = urlService.listUrls(apiKey.getId(), PageRequest.of(page, size));
+        Page<ShortenResponse> urls = urlService.listUrls(apiKey.getId(), PageRequest.of(safePage, cappedSize));
         return ResponseEntity.ok(urls);
     }
 

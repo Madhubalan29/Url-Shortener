@@ -6,15 +6,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Redis caching layer for URL mappings.
  *
- * Cache strategy:
- * - Write-through: cache is populated on URL creation
- * - Read-through: on redirect, check cache first, fallback to DB
- * - TTL-based: cache entries expire to prevent stale data
+ * Fix 2: the old no-TTL overload `cacheUrl(code, url)` used a fixed 24h TTL
+ * regardless of when the link expired, so an expired link was still served
+ * from Redis. All writes now require an explicit TTL — the caller
+ * (`UrlService.cacheTtlFor`) decides based on remaining lifetime.
  */
 @Service
 @RequiredArgsConstructor
@@ -24,40 +23,23 @@ public class CacheService {
     private final StringRedisTemplate redisTemplate;
 
     private static final String URL_CACHE_PREFIX = "url:";
-    private static final Duration DEFAULT_CACHE_TTL = Duration.ofHours(24);
 
-    /**
-     * Cache a short code → long URL mapping.
-     */
-    public void cacheUrl(String shortCode, String longUrl) {
-        String key = URL_CACHE_PREFIX + shortCode;
-        try {
-            redisTemplate.opsForValue().set(key, longUrl, DEFAULT_CACHE_TTL);
-            log.debug("Cached URL mapping: {} → {}", shortCode, longUrl);
-        } catch (Exception e) {
-            log.warn("Failed to cache URL mapping for {}: {}", shortCode, e.getMessage());
-            // Cache failures should not break the service
-        }
-    }
-
-    /**
-     * Cache a short code → long URL mapping with a custom TTL.
-     */
     public void cacheUrl(String shortCode, String longUrl, Duration ttl) {
+        if (ttl == null || ttl.isZero() || ttl.isNegative()) {
+            // Belt-and-braces: callers shouldn't pass a dead TTL, but if one
+            // slips through we silently skip the write rather than call
+            // Redis with EX 0.
+            return;
+        }
         String key = URL_CACHE_PREFIX + shortCode;
         try {
             redisTemplate.opsForValue().set(key, longUrl, ttl);
-            log.debug("Cached URL mapping: {} → {} (TTL: {})", shortCode, longUrl, ttl);
+            log.debug("Cached URL mapping: {} -> {} (TTL: {})", shortCode, longUrl, ttl);
         } catch (Exception e) {
             log.warn("Failed to cache URL mapping for {}: {}", shortCode, e.getMessage());
         }
     }
 
-    /**
-     * Retrieve a cached long URL by short code.
-     *
-     * @return the long URL or null if not in cache
-     */
     public String getCachedUrl(String shortCode) {
         String key = URL_CACHE_PREFIX + shortCode;
         try {
@@ -74,9 +56,6 @@ public class CacheService {
         }
     }
 
-    /**
-     * Evict a cached URL mapping.
-     */
     public void evictUrl(String shortCode) {
         String key = URL_CACHE_PREFIX + shortCode;
         try {
