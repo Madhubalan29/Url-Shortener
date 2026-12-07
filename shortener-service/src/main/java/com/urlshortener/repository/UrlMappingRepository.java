@@ -29,4 +29,37 @@ public interface UrlMappingRepository extends JpaRepository<UrlMapping, Long> {
     @Modifying
     @Query("UPDATE UrlMapping u SET u.isActive = false WHERE u.expiresAt IS NOT NULL AND u.expiresAt < :now AND u.isActive = true")
     int deactivateExpiredUrls(@Param("now") Instant now);
+
+    /**
+     * Race-safe insert used by the shorten endpoint.
+     *
+     * The previous code did `existsByShortCode(..)` then `save(..)` — a
+     * textbook check-then-act race: two parallel requests for the same
+     * alias both see "free", one wins the unique index, the other returns
+     * HTTP 500.
+     *
+     * With `ON CONFLICT (short_code) DO NOTHING` the race moves into the
+     * database, which resolves it with the unique index. We get back the
+     * affected-row count — 1 means the row we inserted, 0 means somebody
+     * else won. The caller uses that to decide: alias → 409, random → retry.
+     *
+     * Native query so we can use Postgres' ON CONFLICT (JPQL has no
+     * equivalent). Modifying + clearAutomatically so the persistence
+     * context doesn't silently return the stale read.
+     */
+    @Modifying(clearAutomatically = true)
+    @Query(value = """
+        INSERT INTO url_mappings
+            (short_code, long_url, created_at, expires_at, click_count, is_active, api_key_id)
+        VALUES
+            (:shortCode, :longUrl, :createdAt, :expiresAt, 0, TRUE, :apiKeyId)
+        ON CONFLICT (short_code) DO NOTHING
+        """, nativeQuery = true)
+    int insertIfAbsent(
+            @Param("shortCode") String shortCode,
+            @Param("longUrl") String longUrl,
+            @Param("createdAt") Instant createdAt,
+            @Param("expiresAt") Instant expiresAt,
+            @Param("apiKeyId") UUID apiKeyId
+    );
 }
