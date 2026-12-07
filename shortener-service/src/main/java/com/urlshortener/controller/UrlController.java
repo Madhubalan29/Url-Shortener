@@ -42,15 +42,22 @@ public class UrlController {
 
         ApiKey apiKey = (ApiKey) httpRequest.getAttribute("resolvedApiKey");
 
-        // Rate limiting
-        if (!rateLimiterService.isAllowed(apiKey.getApiKey(), apiKey.getRateLimit())) {
+        // Token bucket keyed by the api-key ID (never the raw key — raw keys
+        // in Redis key names leak through SCAN/MONITOR). Retry-After and
+        // X-RateLimit-Remaining come from the limiter, not a hard-coded 60.
+        com.urlshortener.service.RateLimitDecision decision =
+                rateLimiterService.check(apiKey.getId().toString(), apiKey.getRateLimit());
+        if (!decision.allowed()) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .header("Retry-After", "60")
+                    .header("Retry-After", String.valueOf(decision.retryAfterSeconds()))
+                    .header("X-RateLimit-Remaining", "0")
                     .body("{\"status\":429,\"error\":\"Too Many Requests\",\"message\":\"Rate limit exceeded. Try again later.\"}");
         }
 
         ShortenResponse response = urlService.shortenUrl(request, apiKey.getId());
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .header("X-RateLimit-Remaining", String.valueOf(decision.remainingTokens()))
+                .body(response);
     }
 
     /**
