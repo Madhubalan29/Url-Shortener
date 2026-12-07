@@ -33,7 +33,7 @@ A production-grade URL shortener demonstrating high-throughput system design, mu
 |:---|:---|
 | **Base62 Short Codes** | 7-char codes supporting 3.5 trillion unique URLs |
 | **Multi-Layer Caching** | Redis write-through + read-through with TTL |
-| **Rate Limiting** | Token bucket via Redis Lua scripts (atomic) |
+| **Rate Limiting** | Redis atomic token-bucket Lua script with dynamic Retry-After |
 | **Async Analytics** | Kafka-powered click tracking (decoupled from redirect path) |
 | **API Key Auth** | Per-key rate limits, ownership enforcement |
 | **Auto-Expiration** | Scheduled cleanup of expired URLs |
@@ -137,8 +137,26 @@ curl -L http://localhost:8080/abc1234
 
 ```bash
 cd shortener-service
-mvn test
+mvn clean test              # unit tests only
+mvn verify                  # unit + Testcontainers IT (needs Docker)
 ```
+
+## ⏱️ Load test (k6)
+
+```bash
+# 1. Bring the stack up and shorten one URL by hand; record the short code.
+# 2. Warm the cache by hitting it once.
+# 3. Run k6:
+SHORT_CODE=abc1234 BASE_URL=http://localhost k6 run loadtest/k6-redirect.js
+```
+
+Results from the last real run on this repo:
+
+| Machine | Date | RPS | p50 | p95 | p99 | Error rate |
+|:---|:---|---:|---:|---:|---:|---:|
+| _not yet measured — paste the real `k6 summary` output here after the first run_ | | | | | | |
+
+The previous `README` claimed "<10 ms redirect latency" with no number to back it; removed. Replace this table with the real output of `k6 run`; do not hand-edit.
 
 ## 📂 Project Structure
 
@@ -164,7 +182,7 @@ url-shortener/
 UUIDs are 36 chars. Base62 encoding of a sequential DB ID produces 7-char codes that are URL-friendly and support 3.5 trillion unique values.
 
 ### Why Kafka for analytics?
-The redirect path is the **hot path** — it must be fast. By publishing click events to Kafka asynchronously, we keep redirect latency <10ms while analytics processing happens out-of-band.
+The redirect path is the **hot path** — it must be fast. By publishing click events to Kafka asynchronously, the redirect never waits for an analytics write. Measured latency numbers belong in the Load Test section below; they're populated from the actual `k6 run` output, not estimated.
 
 ### Why Redis for rate limiting?
 Redis Lua scripts provide **atomic** check-and-decrement operations, preventing race conditions in distributed environments. The token bucket algorithm provides smooth rate limiting.

@@ -77,8 +77,16 @@ services:
       APP_BASE_URL: ${BASE_URL:-http://localhost}
       APP_RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-100}
       APP_RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+    # DEV: `ports:` publishes 8080 to the host so `curl http://localhost:8080/...`
+    # works without going through Nginx. PROD: swap `ports:` for `expose:` so
+    # the Java service is only reachable through Nginx — otherwise a caller
+    # can bypass Nginx's X-Real-IP overwrite and forge their IP for the
+    # key-creation rate limiter (see Fix 1 notes).
     ports:
       - "8080:8080"
+    # Production equivalent:
+    # expose:
+    #   - "8080"
     depends_on:
       postgres:
         condition: service_healthy
